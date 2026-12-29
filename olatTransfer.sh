@@ -301,6 +301,27 @@ extract_rsync_summary() {
     done < <(grep -E '^cd' "$log" | sed -E 's/^[^[:space:]]+[[:space:]]+//')
 }
 
+# empty_changed_files <src> <dest> <rsync filter args...>
+#
+# macOS 27.3's WebDAV client loses data when rsync overwrites a file whose old
+# content it has just read, which --checksum does: the server gets the old bytes,
+# cut or zero-padded to the new size, and no error (tests/webdav-overwrite.sh).
+# Emptying those files first avoids it; the transfer right after refills them.
+# Without -c rsync does not read the old content.
+empty_changed_files() {
+    [[ $CHECKSUM -eq 1 && "$DIRECTION" == "upload" && $DRY_RUN -eq 0 ]] || return 0
+    local src="$1" dest="$2" line
+    shift 2
+    while IFS= read -r line; do
+        if [[ -f "$dest/$line" ]]; then
+            : > "$dest/$line"
+        else
+            echo "⚠️  Cannot prepare \"$line\" for overwriting; check it on OLAT after the upload."
+        fi
+    done < <(rsync $RSYNC_FLAGS -n --inplace --checksum --exclude='.*' "$@" "$src/" "$dest/" \
+             | grep -E '^[<>]f' | grep -vE '^[<>]f\++ ' | sed -E 's/^[^[:space:]]+[[:space:]]+//')
+}
+
 if [[ $QUICK_MODE -eq 1 ]]; then
     LOOKBACK_DAYS=$(read_config_value lookback_days 14)
     SINCE=$(date -v-"${LOOKBACK_DAYS}"d '+%Y-%m-%d %H:%M:%S')
@@ -322,6 +343,7 @@ if [[ $QUICK_MODE -eq 1 ]]; then
             # here for remove_upload_sidecars.
             top_dir_is_new=0
             [[ -d "$DEST/$name" ]] || top_dir_is_new=1
+            [[ -d "$DEST/$name" ]] && empty_changed_files "$dir" "$DEST/$name"
             rsync $RSYNC_FLAGS --progress --inplace $RSYNC_COMPARE --exclude='.*' "${RSYNC_DRY_ARGS[@]}" "$dir/" "$DEST/$name/" | tee -a "$ITER_LOG"
             code=${PIPESTATUS[0]}
             [[ $code -ne 0 && $code -ne 23 ]] && RSYNC_EXIT=$code
@@ -337,6 +359,7 @@ if [[ $QUICK_MODE -eq 1 ]]; then
     fi
 else
     RSYNC_LOG=$(mktemp)
+    empty_changed_files "$SRC" "$DEST" "${RSYNC_FILTER_ARGS[@]}"
     rsync $RSYNC_FLAGS --progress --inplace $RSYNC_COMPARE --exclude='.*' "${RSYNC_FILTER_ARGS[@]}" "${RSYNC_DRY_ARGS[@]}" $RSYNC_EXTRA_FLAGS "$SRC/" "$DEST/" | tee -a "$RSYNC_LOG"
     RSYNC_EXIT=${PIPESTATUS[0]}
     extract_rsync_summary "$RSYNC_LOG" ""

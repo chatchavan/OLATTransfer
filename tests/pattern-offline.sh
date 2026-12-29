@@ -233,6 +233,22 @@ echo "version B" > "$T/up/page.html"            # same size, different content
 [[ "$(cat "$FAKEVOL/s/page.html")" == "version A" ]] && ok "without -c a same-size edit is skipped (--size-only)" || bad "without -c a same-size edit is skipped"
 OUT="$(/bin/bash "$H" -c -m page.html "$T/up" "$FAKEVOL/s" 2>&1)"; rc=$?
 [[ $rc -eq 0 && "$(cat "$FAKEVOL/s/page.html")" == "version B" ]] && ok "-c sends a same-size edit, exit 0" || bad "-c sends a same-size edit" "rc=$rc $OUT"
+# -c must empty changed files before rsync overwrites them (macOS 27.3 WebDAV bug)
+mkdir -p "$T/shim2"; cat > "$T/shim2/rsync" <<'SHIM'
+#!/bin/bash
+for a in "$@"; do [[ $a == -n ]] && exec /usr/bin/rsync "$@"; done
+stat -f '%N %z' "${@: -1}"* | sed 's|.*/||' > "$SHIM_LOG"
+exec /usr/bin/rsync "$@"
+SHIM
+chmod +x "$T/shim2/rsync"
+echo "version D" > "$T/up/page.html"; echo same > "$T/up/same.html"; echo same > "$FAKEVOL/s/same.html"
+OUT="$(PATH="$T/shim2:$PATH" /bin/bash "$H" -c -m "*.html" "$T/up" "$FAKEVOL/s" 2>&1)"
+[[ "$(cat "$SHIM_LOG")" == "page.html 0
+same.html 5" ]] && ok "-c empties only the changed file before overwriting" || bad "-c empties only the changed file" "$(cat "$SHIM_LOG") $OUT"
+[[ "$(cat "$FAKEVOL/s/page.html")" == "version D" ]] && ok "-c then writes the new content" || bad "-c then writes the new content"
+echo "version E" > "$T/up/page.html"
+/bin/bash "$H" -c -n -m page.html "$T/up" "$FAKEVOL/s" >/dev/null 2>&1
+[[ "$(cat "$FAKEVOL/s/page.html")" == "version D" ]] && ok "-c -n leaves the file alone" || bad "-c -n leaves the file alone"
 chmod a-w "$FAKEVOL/s" "$FAKEVOL/s/page.html"
 echo "version C, longer" > "$T/up/page.html"
 OUT="$(/bin/bash "$H" -c -m page.html "$T/up" "$FAKEVOL/s" 2>&1)"; rc=$?

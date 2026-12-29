@@ -51,7 +51,8 @@ volume:
   idle-disconnect timing).
 
 The Bash tool itself has no build system, package manifest, or linter. Its
-automated test is `tests/pattern-offline.sh`; everything involving the real
+automated tests are `tests/pattern-offline.sh` and, for the rsync calls,
+`tests/webdav-overwrite.sh` (real macOS WebDAV mount of a local server, needs `uvx`); everything involving the real
 WebDAV mount is manual (`TESTS.md`, `docs-dev/webdav-test-plan.md`). The GUI
 in `gui/` is the only place with a `package.json` and has its own tests
 (`cd gui && npm test`). If you change `build_pattern_filters`,
@@ -419,6 +420,20 @@ entry instead:
   Do not switch uploads back to `-a`. Alternative if this proves
   insufficient: upload with `curl -T` straight to the WebDAV URL, bypassing
   the mount.
+- **`-c` uploads and silent corruption (macOS 27.3, found 2026-12-29)**: when
+  rsync overwrites a file on a WebDAV mount whose old content was just read
+  through `mmap` (which `--checksum` does), the macOS client uploads the OLD
+  bytes, cut or zero-padded to the new size, with no error. The mounted volume
+  shows the new content from its cache, so only a direct GET reveals it. It is
+  the client, not OLAT: it reproduces on a local WebDAV server
+  (`tests/webdav-overwrite.sh`, which also reports whether macOS still has the
+  bug). Last good `-c` upload: 2026-12-14, before the update from macOS 26.7.3 to
+  27.3. Fix: `empty_changed_files` truncates the changed files right before the
+  real rsync. If the transfer then fails, the file stays empty on OLAT until the
+  next run. New files and `--size-only` uploads were fine in the tests; a
+  `--size-only` overwrite is only at risk if another program has just
+  memory-mapped the remote file. Rejected: `-W`, `fsync` afterwards (both still
+  corrupt), no `--inplace` (fails on WebDAV).
 - **Failed items still appear in the summary**: if rsync aborts partway
   (e.g. a name OLAT refuses, such as one containing a backslash),
   "Uploaded N file(s)" is built from the itemize lines, which are printed
