@@ -3,6 +3,7 @@
   const { h, ic, mount, keepFocus } = window.UI
   const Pattern = window.CMPattern
   const Command = window.CMCommand
+  const Volume = window.CMVolume
   const api = window.api
 
   const SAMPLE = 5          // folders sampled at the OLAT source root
@@ -12,7 +13,7 @@
 
   // ------------------------------------------------------------------ state
   const S = {
-    info: { scriptPath: '', olatPrefix: '/Volumes/lms.uzh.ch' },
+    info: { scriptPath: '', olatPrefix: Volume.PREFIX },
     src: '', dst: '',
     srcInfo: null, dstInfo: null,
     eject: true, sidecar: false, saveDir: '',
@@ -32,7 +33,8 @@
   const newPattern = (text, levels) => ({ id: nextId++, text: text || '', levels: levels || null })
 
   // ------------------------------------------------------------------ helpers
-  const olatLike = (p) => !!p && (p === S.info.olatPrefix || p.startsWith(S.info.olatPrefix + '/'))
+  const olatLike = (p) => Volume.isOlat(p, S.info.olatPrefix)
+  const normPath = (p) => Volume.normalize(p, S.info.olatPrefix)     // old /Volumes/lms.uzh.ch/webdav/... paths
   const baseName = (p) => p.replace(/\/+$/, '').split('/').pop()
   const joinPath = (root, rel) => rel.length ? root.replace(/\/+$/, '') + '/' + rel.join('/') : root
 
@@ -419,7 +421,7 @@
 
   function failPanel(code, retry) {
     const msg = {
-      NOT_MOUNTED: ['WebDAV is not mounted', 'The folder ' + S.info.olatPrefix + ' is not available, so this path cannot be listed. Mount OLAT in Finder (any OLAT Transfer script also mounts it), then retry.'],
+      NOT_MOUNTED: ['WebDAV is not mounted', 'https://lms.uzh.ch/webdav/ is not mounted, so this path cannot be listed. Connect to it in Finder (any OLAT Transfer script also mounts it), then retry.'],
       NOT_FOUND: ['Folder not found', 'This path does not exist.'],
       DENIED: ['Access denied', 'macOS did not allow this app to read the folder. Check System Settings → Privacy & Security (Files and Folders / Network Volumes).']
     }[code] || ['Cannot list this folder', 'Something went wrong while reading it.']
@@ -732,7 +734,7 @@
     if (!res.ok || !res.value.path) { if (!res.ok) S.modal = { notice: { title: 'Cannot open the file', text: res.error } }; renderModal(); return }
     const parsed = Command.parseCommand(res.value.text)
     if (!parsed.ok) { S.modal = { notice: { title: 'Not an Rsync pattern maker file', text: parsed.error } }; renderModal(); return }
-    S.src = parsed.src; S.dst = parsed.dest
+    S.src = normPath(parsed.src); S.dst = normPath(parsed.dest)
     S.eject = parsed.eject; S.sidecar = parsed.sidecar
     S.patterns = parsed.patterns.map((p) => newPattern(p))
     S.focus = 0; S.selected = null
@@ -752,6 +754,7 @@
   async function setPath(side, value) {
     value = value.trim()
     if (value.length > 1) value = value.replace(/\/+$/, '')      // no trailing slash
+    value = normPath(value)
     if (side === 'src' && value === S.src) return
     if (side === 'dst' && value === S.dst) return
     if (side === 'src') S.src = value; else S.dst = value
@@ -841,7 +844,7 @@
     const [info, settings] = await Promise.all([api.info(), api.loadSettings()])
     if (info.ok) S.info = info.value
     const s = settings.ok ? settings.value : {}
-    S.src = s.src || ''; S.dst = s.dst || ''
+    S.src = normPath(s.src || ''); S.dst = normPath(s.dst || '')
     S.eject = s.eject !== false; S.sidecar = !!s.sidecar; S.saveDir = s.saveDir || ''
     S.patterns = (s.patterns || []).map((t) => newPattern(t))
     await refreshInfos()

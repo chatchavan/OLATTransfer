@@ -18,11 +18,11 @@ TTL_HOURS=$(read_config_value idle_agent_ttl_hours 12)
 TTL_MINUTES=$((TTL_HOURS * 60))
 
 if (( IDLE_MINUTES >= TTL_MINUTES )); then
-    if [[ -d "$WEBDAV_PREFIX" ]] && finder_window_open_on_webdav; then
+    if olat_is_mounted && finder_window_open_on_webdav; then
         log_line "Idle ${IDLE_MINUTES} min (>= ${TTL_HOURS}h TTL) but a Finder window is open on the volume; deferring eject/uninstall."
         exit 0
     fi
-    if [[ -d "$WEBDAV_PREFIX" ]]; then
+    if olat_is_mounted; then
         RESULT=$(eject_webdav)
         log_line "Idle ${IDLE_MINUTES} min (>= ${TTL_HOURS}h TTL): ejected WebDAV before self-uninstall. ($RESULT)"
     fi
@@ -37,7 +37,7 @@ if (( IDLE_MINUTES >= TTL_MINUTES )); then
     exit 0
 fi
 
-if [[ ! -d "$WEBDAV_PREFIX" ]]; then
+if ! olat_is_mounted; then
     exit 0   # nothing mounted right now
 fi
 
@@ -48,7 +48,7 @@ if (( IDLE_MINUTES >= DISCONNECT_MINUTES )); then
         log_line "Idle ${IDLE_MINUTES} min (>= ${DISCONNECT_MINUTES} min) but a Finder window is open on the volume; skipping eject, will retry next poll."
     else
         RESULT=$(eject_webdav)
-        if [[ -d "$WEBDAV_PREFIX" ]]; then
+        if olat_is_mounted; then
             log_line "Idle ${IDLE_MINUTES} min (>= ${DISCONNECT_MINUTES} min): eject attempt failed, volume likely busy. Will retry next poll. ($RESULT)"
         else
             log_line "Idle ${IDLE_MINUTES} min (>= ${DISCONNECT_MINUTES} min): disconnected WebDAV."

@@ -14,8 +14,7 @@ course X's *Hand in* folder", for both download and upload. It also previews
 what a pattern selects and can run the transfer. It never transfers data
 itself: it always calls `olatTransfer.sh`.
 
-Assumption: the WebDAV volume (`/Volumes/lms.uzh.ch`) is already mounted while
-the GUI runs. The GUI does not mount or eject (the script does, on Run).
+Assumption: the WebDAV volume (`/Volumes/webdav`, see "OLAT paths") is already mounted while the GUI runs. The GUI does not mount or eject (the script does, on Run).
 
 ## Backend it builds on
 
@@ -80,11 +79,11 @@ Two columns, status bar at the bottom.
 
 - Each column header is one line: label, editable path field (paste allowed),
   folder button. A folder dropped on a column sets its path. No "OLAT"/"Local"
-  chips: the side is inferred from the path (`/Volumes/lms.uzh.ch…` = OLAT).
+  chips: the side is inferred from the path (`/Volumes/webdav…` = OLAT).
   Direction = download when the source is OLAT and the destination local,
   upload for the reverse; anything else is reported inline and Run is off.
 - **No "WebDAV mounted" indicator.** The mount state shows only on failure,
-  inline: when a path under `/Volumes/lms.uzh.ch` cannot be listed, that
+  inline: when a path under `/Volumes/webdav` cannot be listed, that
   column's tree is replaced by "WebDAV is not mounted" with a Retry button, the
   path field gets an error border and the preview says "Nothing to preview
   until the source folder can be listed". Checked when an OLAT path is dropped,
@@ -195,6 +194,21 @@ icon buttons.
   .command (native save panel, `chmod +x`), Save & run in Terminal, Copy
   command.
 
+## OLAT paths
+
+OLAT paths are written `/Volumes/webdav/…`, the Finder mount of
+`https://lms.uzh.ch/webdav/`. The mount of the server root
+(`/Volumes/lms.uzh.ch`) is unreliable according to OLAT staff
+(`gui/lib/volume.js`, same rules as `olat-common.sh`):
+
+- Old `/Volumes/lms.uzh.ch/webdav/…` paths (pasted, in saved settings or in an
+  opened `.command`) are rewritten to the new form, so saving the file again
+  updates it. `olatTransfer.sh` also accepts the old form.
+- "webdav" is a generic name, so the mount is found by server address in the
+  output of `mount`, never by the folder's existence.
+- Rejected: writing the old form into commands and letting the script mount the
+  root (built first, before the reason for the change was known).
+
 ## Generated `.command`
 
 Same style as the `example-*.command` files (absolute paths, `bash` invoking
@@ -204,7 +218,7 @@ Same style as the `example-*.command` files (absolute paths, `bash` invoking
 #!/bin/bash
 # olat-command-maker: v1
 # direction=download
-# root=/Volumes/lms.uzh.ch/webdav/coursefolders/26HS …/Hand in
+# root=/Volumes/webdav/coursefolders/26HS …/Hand in
 # pattern=*/Participant Drop Box/a1.1
 # pattern=*/Participant Drop Box/a1.?
 # disconnect=yes
@@ -212,7 +226,7 @@ bash "/Users/chat/local_git/OLATTransfer/olatTransfer.sh" \
 	-d \
 	-m "*/Participant Drop Box/a1.1" \
 	-m "*/Participant Drop Box/a1.?" \
-	"/Volumes/lms.uzh.ch/webdav/…/Hand in" \
+	"/Volumes/webdav/…/Hand in" \
 	"/Users/chat/Desktop/a1.1"
 ```
 
@@ -289,7 +303,7 @@ gui/renderer/           index.html + app.js (main window), dryrun.html/js, ui.js
 
 ## Risks and open checks
 
-1. **Network Volumes permission**: reading `/Volumes/lms.uzh.ch` from the app
+1. **Network Volumes permission**: reading `/Volumes/webdav` from the app
    may trigger a macOS prompt attributed to the shared `Electron.app` (affects
    every Electron project on this machine). Not yet checked.
 2. **`._` sidecars from a Terminal opened by the GUI**: the Terminal launched by

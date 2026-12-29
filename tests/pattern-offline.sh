@@ -2,8 +2,8 @@
 # Offline tests for pattern mode (-m), dry run (-n) and the options they must
 # not break (plain transfer, -q). No WebDAV, Keychain or Finder needed.
 #
-# How: builds a copy of olatTransfer.sh with the Keychain/mount/idle-agent
-# stage cut out and WEBDAV_PREFIX pointed at a scratch folder, then runs it
+# How: runs a copy of olatTransfer.sh whose mount table, Keychain, Finder and
+# idle-agent calls are replaced by functions, with the volume in a scratch folder,
 # against scratch trees. HOME is redirected so nothing under ~/Library is
 # touched. Everything lives in one mktemp dir that is removed at the end.
 #
@@ -22,12 +22,26 @@ FAKEVOL="$T/fakevol"
 REAL="$REPO/olatTransfer.sh"
 H="$T/olatTransfer-offline.sh"
 
-# --- harness: real script minus keychain/mount/agent, fake volume prefix ----
-sed -e '/# FETCH PASSWORD FROM THE KEYCHAIN/,/# VALIDATE SOURCE AND DESTINATION/{/# VALIDATE SOURCE AND DESTINATION/!d;}' \
-    -e "s|source \"\$SCRIPT_DIR/olat-common.sh\"|source \"$REPO/olat-common.sh\"; WEBDAV_PREFIX=\"$FAKEVOL\"|" \
-    -e 's|eject_webdav >/dev/null|true|' \
-    "$REAL" > "$H"
-if ! grep -q 'WEBDAV_PREFIX=' "$H" || grep -q 'security find-internet-password' "$H"; then
+# --- harness: real script, fake volume, no Keychain/Finder/launchctl ---------
+export MOUNTS="$T/mounts" CALLS="$T/calls" FAKEVOL
+OLAT_LINE="https://lms.uzh.ch/webdav/ on $FAKEVOL (webdav, nodev, noexec, nosuid, mounted by me)"
+echo "$OLAT_LINE" > "$MOUNTS"; : > "$CALLS"
+cat > "$T/stubs.sh" <<'STUBS'
+WEBDAV_PREFIX="$FAKEVOL"
+mount_table() { cat "$MOUNTS"; }
+security() { echo "security" >> "$CALLS"; echo '    "acct"<blob>="me"'; }
+osascript() {
+    sed -n 's/.*mount volume "\(.*\)".*/mount \1/p' >> "$CALLS"
+    [[ -n $FAKE_MOUNT_RESULT ]] && echo "$FAKE_MOUNT_RESULT" >> "$MOUNTS"
+    return 0
+}
+call_finder_helper() { echo "helper $*" >> "$CALLS"; echo "${FAKE_WINDOWS:-0}"; }
+ensure_finder_helper() { HELPER_APP="$HOME"; }
+ensure_idle_agent() { :; }
+sleep() { :; }
+STUBS
+sed -e "s|source \"\$SCRIPT_DIR/olat-common.sh\"|source \"$REPO/olat-common.sh\"; source \"$T/stubs.sh\"|" "$REAL" > "$H"
+if ! grep -q 'stubs.sh' "$H"; then
     echo "harness build failed (script layout changed?)"; exit 2
 fi
 
@@ -224,6 +238,65 @@ echo "version C, longer" > "$T/up/page.html"
 OUT="$(/bin/bash "$H" -c -m page.html "$T/up" "$FAKEVOL/s" 2>&1)"; rc=$?
 chmod u+w "$FAKEVOL/s" "$FAKEVOL/s/page.html"
 [[ $rc -ne 0 && $rc -ne 23 ]] && ok "rsync error gives a non-zero exit ($rc)" || bad "rsync error gives a non-zero exit" "rc=$rc $OUT"
+
+echo "== volume: old paths, mount detection, what gets mounted and ejected"
+reset_dirs; mk "$FAKEVOL/c" Box d f.txt
+# scratch stand-ins for the two spellings: only the text matters, not the folders
+OUT="$(/bin/bash "$H" -m Box "/Volumes/lms.uzh.ch//webdav/c" "$T/out" 2>&1)"
+expect_files "old /Volumes/lms.uzh.ch//webdav path is translated" "$T/out" "Box/f.txt"
+expect_out "old path counts as OLAT (download)" "Direction: download"
+[[ ! -s "$CALLS" ]] && ok "already mounted: no Keychain read, no new mount" || bad "already mounted: no new mount" "$(cat "$CALLS")"
+mk "$T/up2" Box new g.txt
+OUT="$(/bin/bash "$H" "$T/up2" "/Volumes/lms.uzh.ch/webdav/c" 2>&1)"
+expect_files "old path works as upload destination" "$FAKEVOL/c" "Box/g.txt"
+mkdir -p "$FAKEVOL-other/c"; echo keep > "$FAKEVOL-other/c/keep.txt"
+OUT="$(/bin/bash "$H" "$T/up2" "$FAKEVOL-other/c" 2>&1)"; rc=$?
+[[ $rc -eq 1 ]] && ok "look-alike folder is refused" || bad "look-alike folder is refused" "rc=$rc"
+expect_files "look-alike folder untouched (no --delete)" "$FAKEVOL-other/c" "keep.txt"
+echo "https://example.org/webdav/ on $FAKEVOL (webdav, mounted by me)" > "$MOUNTS"
+OUT="$(/bin/bash "$H" "$T/up2" "$FAKEVOL/c" 2>&1)"; rc=$?
+[[ $rc -eq 1 ]] && grep -q "is not mounted after" <<< "$OUT" && ok "another server's 'webdav' volume is refused" || bad "another server's volume is refused" "rc=$rc $OUT"
+echo "https://lms.uzh.ch/webdav/ on $FAKEVOL-other (webdav, mounted by me)" >> "$MOUNTS"
+rm -rf "$T/out"; mkdir "$T/out"
+OUT="$(/bin/bash "$H" -m keep.txt "$FAKEVOL/c" "$T/out" 2>&1)"
+expect_files "OLAT mounted under another name is used" "$T/out" "keep.txt"
+: > "$MOUNTS"; : > "$CALLS"
+OUT="$(FAKE_MOUNT_RESULT="$OLAT_LINE" /bin/bash "$H" -n -m Box "$FAKEVOL/c" "$T/out" 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] && grep -qE '^mount https://.*@lms\.uzh\.ch/webdav/$' "$CALLS" && ok "mounts https://lms.uzh.ch/webdav/" || bad "mounts https://lms.uzh.ch/webdav/" "rc=$rc $(cat "$CALLS") $OUT"
+echo "https://lms.uzh.ch/ on /Volumes/lms.uzh.ch (webdav, mounted by me)" >> "$MOUNTS"; : > "$CALLS"
+OUT="$(/bin/bash "$H" -d -m Box "$FAKEVOL/c" "$T/out" 2>&1)"
+expect_out "a leftover root mount is mentioned" "less reliable connection /Volumes/lms.uzh.ch"
+[[ "$(cat "$CALLS")" == "helper eject fakevol
+helper eject lms.uzh.ch" ]] && ok "-d ejects both mounts" || bad "-d ejects both mounts" "$(cat "$CALLS")"
+echo "$OLAT_LINE" > "$MOUNTS"
+
+echo "== empty volume (outage)"
+reset_dirs
+OUT="$(/bin/bash "$H" -m Box "$FAKEVOL/c" "$T/out" 2>&1)"; rc=$?
+[[ $rc -eq 1 ]] && ok "download: exits 1" || bad "download: exits 1" "rc=$rc"
+expect_out "download: says the volume is empty" "shows no folders"
+expect_no_out "download: no misleading 'not found'" "directory not found"
+OUT="$(/bin/bash "$H" "$T/up2" "$FAKEVOL/c" 2>&1)"
+expect_out "upload: says the volume is empty" "shows no folders"
+mkdir "$FAKEVOL/coursefolders"
+OUT="$(/bin/bash "$H" -m Box "$FAKEVOL/c" "$T/out" 2>&1)"
+expect_out "folders listed, wrong path: still 'not found'" "Source directory not found"
+OUT="$(/bin/bash "$H" -m Box "$T/nope" "$FAKEVOL/coursefolders" 2>&1)"
+expect_out "missing local source: still 'not found'" "Source directory not found"
+
+echo "== idle checker"
+IDLE="$T/idle.sh"
+sed -e "s|source \"\$SCRIPT_DIR/olat-common.sh\"|source \"$REPO/olat-common.sh\"; source \"$T/stubs.sh\"; HELPER_APP=\"\$HOME\"; launchctl() { :; }|" "$REPO/olat-idle-eject-check.sh" > "$IDLE"
+STAMP="$HOME/Library/Application Support/OLATTransfer/last_used"; mkdir -p "${STAMP%/*}" "$HOME/Library/Logs/OLATTransfer"
+touch "$STAMP"; : > "$CALLS"; /bin/bash "$IDLE"
+[[ ! -s "$CALLS" ]] && ok "recently used: left alone" || bad "recently used: left alone" "$(cat "$CALLS")"
+touch -t "$(date -v-60M +%Y%m%d%H%M)" "$STAMP"; FAKE_WINDOWS=1 /bin/bash "$IDLE"
+[[ "$(cat "$CALLS")" == "helper check-window $FAKEVOL/" ]] && ok "idle with a Finder window open: not ejected" || bad "idle, window open: not ejected" "$(cat "$CALLS")"
+: > "$CALLS"; /bin/bash "$IDLE"
+grep -q "helper eject fakevol" "$CALLS" && ok "idle: ejected" || bad "idle: ejected" "$(cat "$CALLS")"
+: > "$MOUNTS"; : > "$CALLS"; /bin/bash "$IDLE"
+[[ ! -s "$CALLS" ]] && ok "not mounted: nothing to do" || bad "not mounted: nothing to do" "$(cat "$CALLS")"
+echo "$OLAT_LINE" > "$MOUNTS"
 
 echo "== info: Unicode normalisation (not asserted; see docs-dev/webdav-test-plan.md)"
 reset_dirs

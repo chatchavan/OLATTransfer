@@ -11,6 +11,7 @@ const Command = require('../lib/command.js')
 const Summary = require('../lib/summary.js')
 const Listing = require('../lib/listing.js')
 const Preview = require('../lib/preview.js')
+const Volume = require('../lib/volume.js')
 
 const REPO = path.resolve(__dirname, '..', '..')
 const COMMON = path.join(REPO, 'olat-common.sh')
@@ -61,10 +62,10 @@ test('patternLevels', () => {
   assert.equal(Pattern.patternLevels('**/x'), null)
 })
 
-const OPTS = { direction: 'download', src: '/Volumes/lms.uzh.ch/webdav/x y/Hand in', dest: '/Users/chat/Desktop/a "1.1"', patterns: ['*/Participant Drop Box/a1.1', '*/Participant Drop Box/a1.?'], eject: true, sidecar: false }
+const OPTS = { direction: 'download', src: '/Volumes/webdav/x y/Hand in', dest: '/Users/chat/Desktop/a "1.1"', patterns: ['*/Participant Drop Box/a1.1', '*/Participant Drop Box/a1.?'], eject: true, sidecar: false }
 
 test('buildCommand / parseCommand round trip', () => {
-  for (const o of [OPTS, Object.assign({}, OPTS, { eject: false }), Object.assign({}, OPTS, { direction: 'upload', sidecar: true, src: '/Users/chat/$x', dest: '/Volumes/lms.uzh.ch/a`b' })]) {
+  for (const o of [OPTS, Object.assign({}, OPTS, { eject: false }), Object.assign({}, OPTS, { direction: 'upload', sidecar: true, src: '/Users/chat/$x', dest: '/Volumes/webdav/a`b' })]) {
     const text = Command.buildCommand('/repo dir/olatTransfer.sh', o)
     const r = Command.parseCommand(text)
     assert.equal(r.ok, true, r.error)
@@ -277,4 +278,39 @@ test('rebasePattern drops the levels a new source root covers', () => {
   assert.equal(Pattern.rebasePattern('*/a1.1', ['x', 'a1.1', 'y']), null)       // pattern shorter than the path
   assert.equal(Pattern.rebasePattern('x\\[1\\]/a', ['x[1]']), 'a')               // escaped literal
   assert.equal(Pattern.rebasePattern('*', ['x']), null)                          // nothing would be left
+})
+
+test('volume: OLAT paths in both spellings, look-alikes do not count', () => {
+  for (const p of ['/Volumes/webdav', '/Volumes/webdav/coursefolders', '/Volumes/lms.uzh.ch/webdav/x', '/Volumes/lms.uzh.ch//webdav/x']) assert.equal(Volume.isOlat(p), true, p)
+  for (const p of ['', null, '/Volumes/webdav-1/x', '/Volumes/webdavs', '/Volumes/lms.uzh.ch', '/Users/x/Volumes/webdav']) assert.equal(Volume.isOlat(p), false, String(p))
+})
+
+test('volume: old paths are rewritten, others stay as they are', () => {
+  assert.equal(Volume.normalize('/Volumes/lms.uzh.ch//webdav/coursefolders/a b'), '/Volumes/webdav/coursefolders/a b')
+  assert.equal(Volume.normalize('/Volumes/lms.uzh.ch/webdav'), '/Volumes/webdav')
+  for (const p of ['/Volumes/webdav/x', '/Users/me/webdav', '/Volumes/lms.uzh.ch/webdavs/x', '']) assert.equal(Volume.normalize(p), p)
+})
+
+test('volume: mountPoint goes by server address; agrees with olat-common.sh', () => {
+  const line = (url, at) => url + ' on ' + at + ' (webdav, nodev, noexec, nosuid, mounted by x)\n'
+  const cases = [
+    [line('https://lms.uzh.ch/webdav/', '/Volumes/webdav'), '/Volumes/webdav'],
+    [line('https://example.org/webdav/', '/Volumes/webdav') + line('https://lms.uzh.ch/webdav/', '/Volumes/webdav-1'), '/Volumes/webdav-1'],
+    [line('https://lms.uzh.ch/', '/Volumes/lms.uzh.ch'), null],
+    [line('https://example.org/webdav/', '/Volumes/webdav'), null],
+    [line('https://lms.uzh.ch.example.org/webdav/', '/Volumes/webdav'), null],
+    [line('https://lmsxuzh.ch/webdav/', '/Volumes/webdav'), null],
+    ['', null]
+  ]
+  for (const [table, want] of cases) {
+    assert.equal(Volume.mountPoint(table), want, table)
+    const sh = execFileSync('/bin/bash', ['-c', 'source "$1"; T="$2"; mount_table() { printf "%s" "$T"; }; olat_mount_point', 'bash', COMMON, table]).toString().trim()
+    assert.equal(sh || null, want, 'bash: ' + table)
+  }
+})
+
+test('volume: browsePath reads from the real mount point', () => {
+  assert.equal(Volume.browsePath('/Volumes/webdav/c', null, '/Volumes/webdav'), '/Volumes/webdav/c')
+  assert.equal(Volume.browsePath('/Volumes/lms.uzh.ch/webdav/c', null, '/Volumes/webdav-1'), '/Volumes/webdav-1/c')
+  assert.equal(Volume.browsePath('/Volumes/webdav/c', null, null), null)
 })

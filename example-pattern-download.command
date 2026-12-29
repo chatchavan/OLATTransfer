@@ -4,5 +4,5 @@
 # Add -n right after olatTransfer.sh to preview without copying.
 bash "/Users/chat/local_git/OLATTransfer/olatTransfer.sh" \
 	-m "*/Participant Drop Box/a1.1" \
-	"/Volumes/lms.uzh.ch/webdav/coursefolders/Chat Wacharamanotham_s test OLAT course/_courseelementdata/Hand in" \
+	"/Volumes/webdav/coursefolders/Chat Wacharamanotham_s test OLAT course/_courseelementdata/Hand in" \
 	"/Users/chat/Desktop/TestDownload"

@@ -18,8 +18,8 @@ events to Finder` even though the real thing works fine for you.
 ```
 
 Covers pattern mode (`-m`), dry run (`-n`) and the plain/`-q` regressions
-against scratch trees, with the Keychain/mount stage removed and the volume
-prefix pointed at a temp folder. Needs no WebDAV or Terminal permissions. Run
+against scratch trees, plus mount detection, old-path translation, eject and
+the idle checker, with the mount table, Keychain and Finder replaced by stubs. Needs no WebDAV or Terminal permissions. Run
 it first after any change to `olatTransfer.sh`/`olat-common.sh`. The checks
 that do need the real mount are in `docs-dev/webdav-test-plan.md`.
 
@@ -143,7 +143,7 @@ CLI-binary approach that was tried and rejected — see CLAUDE.md):
 
 ```bash
 rm -f /tmp/olat-test-result.txt
-open -W -a "$HOME/Library/Application Support/OLATTransfer/OLATFinderHelper.app" --args check-window "/Volumes/lms.uzh.ch" /tmp/olat-test-result.txt
+open -W -a "$HOME/Library/Application Support/OLATTransfer/OLATFinderHelper.app" --args check-window "/Volumes/webdav/" /tmp/olat-test-result.txt
 cat /tmp/olat-test-result.txt
 ```
 
@@ -165,7 +165,7 @@ Run against a source that doesn't exist, so nothing actually transfers —
 this only needs to get as far as a successful mount:
 
 ```bash
-bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/lms.uzh.ch"
+bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/webdav"
 ```
 
 Expect it to fail at `❌ Source directory not found` — that's fine, the
@@ -196,7 +196,7 @@ Re-run step 3.1's command once more so `ensure_idle_agent` picks up the new
 poll interval and reinstalls:
 
 ```bash
-bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/lms.uzh.ch"
+bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/webdav"
 launchctl print "gui/$(id -u)/com.local.olattransfer.idle-eject" | grep "run interval"
 ```
 
@@ -236,7 +236,7 @@ helper the same way `call_finder_helper` does, while the window is open:
 
 ```bash
 rm -f /tmp/olat-test-result.txt
-open -W -a "$HOME/Library/Application Support/OLATTransfer/OLATFinderHelper.app" --args check-window "/Volumes/lms.uzh.ch" /tmp/olat-test-result.txt
+open -W -a "$HOME/Library/Application Support/OLATTransfer/OLATFinderHelper.app" --args check-window "/Volumes/webdav/" /tmp/olat-test-result.txt
 cat /tmp/olat-test-result.txt
 ```
 
@@ -259,7 +259,7 @@ directly), and re-run the command above.
 ```bash
 cd /Users/chat/local_git/OLATTransfer
 sed -i '' -E 's/^idle_agent_ttl_hours:.*/idle_agent_ttl_hours: 0/' config.yml
-bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/lms.uzh.ch"
+bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/webdav"
 ```
 
 Wait one poll interval (`idle_poll_minutes` from `config.yml`, currently
@@ -278,7 +278,7 @@ itself. It will reinstall on next use.`
 Then confirm it reinstalls automatically:
 
 ```bash
-bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/lms.uzh.ch"
+bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/webdav"
 launchctl print "gui/$(id -u)/com.local.olattransfer.idle-eject" | grep "run interval"
 ```
 
@@ -297,9 +297,22 @@ never actually goes away. Fix is to keep file cleanup + logging before
 ```bash
 cd /Users/chat/local_git/OLATTransfer
 git checkout config.yml
-bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/lms.uzh.ch"
+bash /Users/chat/local_git/OLATTransfer/olatTransfer.sh "/tmp/does-not-exist" "/Volumes/webdav"
 ```
 
 The last run picks up the real `idle_poll_minutes: 5` /
 `idle_disconnect_minutes: 10` / `idle_agent_ttl_hours: 12` and reinstalls
 the agent with those.
+
+## 4. The `/webdav/` mount on the real server
+
+The offline suite replaces Finder and the mount table, so check these once by
+hand after touching the mount or eject code:
+
+1. Eject every OLAT volume, then run any transfer with `-n`. `mount | grep
+   lms.uzh.ch` should show `https://lms.uzh.ch/webdav/ on /Volumes/webdav`.
+2. Run it again: it should say `WebDAV is already mounted at /Volumes/webdav.`
+3. Run a `.command` file that still has a `/Volumes/lms.uzh.ch/webdav/...`
+   path (with `-n`): same result as with the new path.
+4. Run it with `-d` (no `-n` needed for the eject): the volume should be gone
+   from `mount`.

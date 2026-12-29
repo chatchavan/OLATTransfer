@@ -9,6 +9,7 @@ source "$SCRIPT_DIR/olat-common.sh"
 usage() {
     echo "Usage: $(basename "$0") [-d] [-q] [-n] [-s] [-b] [-c] [-m <pattern>]... <source> <destination>"
     echo "  One of source or destination must begin with $WEBDAV_PREFIX"
+    echo "  (= https://$SERVER$WEBDAV_URL_PATH; the older $LEGACY_PREFIX also works)"
     echo "  Upload example: $(basename "$0") \"/local/path\" \"$WEBDAV_PREFIX/remote/path\""
     echo "  Download example: $(basename "$0") \"$WEBDAV_PREFIX/remote/path\" \"/local/path\""
     echo "  -d   Execute the final 'eject' and status message."
@@ -83,77 +84,110 @@ for pattern in "${PATTERNS[@]}"; do
 done
 
 # ------------------------------------------------------------------
-# FETCH PASSWORD FROM THE KEYCHAIN
+# MOUNT THE WebDAV VOLUME (via AppleScript/Finder), unless it is mounted
+#
+# An existing mount is reused: every new mount costs several connections, and
+# OLAT blocks an address that opens too many.
 
-USERNAME=$(security find-internet-password -l "lms.uzh.ch" 2>/dev/null \
-           | awk -F'"' '/acct/ {print $4}')
+MOUNT_POINT="$(olat_mount_point)"
 
-PASSWORD=$(security find-internet-password -l "$SERVER" -w)
+if [[ -n "$MOUNT_POINT" ]]; then
+    echo "WebDAV is already mounted at $MOUNT_POINT."
+else
 
-if [[ -z $USERNAME ]]; then
-    echo "❌  Unable to fetch username for \"$SERVER\" from Keychain."
-    exit 1
-fi
+    # Login from the Keychain
+    USERNAME=$(security find-internet-password -l "lms.uzh.ch" 2>/dev/null \
+               | awk -F'"' '/acct/ {print $4}')
 
-if [[ -z $PASSWORD ]]; then
-    echo "❌  Unable to fetch password for \"$SERVER\" from Keychain."
-    exit 1
-fi
-echo "Retrieved WebDAV login info from Keychain."
+    PASSWORD=$(security find-internet-password -l "$SERVER" -w)
 
-# ------------------------------------------------------------------
-# MOUNT THE WebDAV VOLUME (via AppleScript/Finder)
+    if [[ -z $USERNAME ]]; then
+        echo "❌  Unable to fetch username for \"$SERVER\" from Keychain."
+        exit 1
+    fi
 
-# With -b (unattended, e.g. Watcher Runner) a failed mount must not leave a
-# modal Finder dialog behind: the error goes to stderr instead.
-if [[ $BATCH -eq 1 ]]; then
-osascript <<EOF
+    if [[ -z $PASSWORD ]]; then
+        echo "❌  Unable to fetch password for \"$SERVER\" from Keychain."
+        exit 1
+    fi
+    echo "Retrieved WebDAV login info from Keychain."
+
+    # With -b (unattended, e.g. Watcher Runner) a failed mount must not leave a
+    # modal Finder dialog behind: the error goes to stderr instead.
+    if [[ $BATCH -eq 1 ]]; then
+        osascript <<EOF
 tell application "Finder"
-    mount volume "https://$USERNAME:$PASSWORD@$SERVER/"
+    mount volume "https://$USERNAME:$PASSWORD@$SERVER$WEBDAV_URL_PATH"
 end tell
 EOF
-else
-osascript <<EOF
+    else
+        osascript <<EOF
 tell application "Finder"
     try
-        mount volume "https://$USERNAME:$PASSWORD@$SERVER/"
+        mount volume "https://$USERNAME:$PASSWORD@$SERVER$WEBDAV_URL_PATH"
     on error err
         display dialog "❌  Error mounting WebDAV: " & err buttons {"OK"} default button 1
         error err
     end try
 end tell
 EOF
+    fi
+
+    if [[ $? -ne 0 ]]; then
+        echo "❌  Failed to mount WebDAV volume. Aborting."
+        exit 1
+    fi
+
+    # Wait until the mount point is available
+    MAX_RETRIES=3
+    RETRY_COUNT=0
+
+    MOUNT_POINT="$(olat_mount_point)"
+    while [[ -z "$MOUNT_POINT" || ! -d "$MOUNT_POINT" ]] && [[ $RETRY_COUNT -lt $MAX_RETRIES ]]; do
+        sleep 2
+        RETRY_COUNT=$((RETRY_COUNT + 1))
+        MOUNT_POINT="$(olat_mount_point)"
+    done
+
+    if [[ -z "$MOUNT_POINT" || ! -d "$MOUNT_POINT" ]]; then
+        echo "❌  https://$SERVER$WEBDAV_URL_PATH is not mounted after $MAX_RETRIES attempts."
+        exit 1
+    fi
+
+    echo "Successfully mounted the WebDAV at $MOUNT_POINT."
 fi
 
-if [[ $? -ne 0 ]]; then
-    echo "❌  Failed to mount WebDAV volume. Aborting."
-    exit 1
+LEGACY_MOUNT="$(legacy_mount_point)"
+if [[ -n "$LEGACY_MOUNT" ]]; then
+    echo "Note: the old, less reliable connection $LEGACY_MOUNT is also mounted. It is not used; you can eject it."
 fi
-
-# ------------------------------------------------------------------
-# WAIT UNTIL THE MOUNT POINT IS AVAILABLE
-
-MAX_RETRIES=3
-RETRY_COUNT=0
-
-while [[ ! -d "$WEBDAV_PREFIX" ]] && [[ $RETRY_COUNT -lt $MAX_RETRIES ]]; do
-    sleep 2
-    RETRY_COUNT=$((RETRY_COUNT + 1))
-done
-
-if [[ ! -d "$WEBDAV_PREFIX" ]]; then
-    echo "❌  Mount point \"$WEBDAV_PREFIX\" not found after $MAX_RETRIES attempts."
-    exit 1
-fi
-
-echo "Successfully mounting the WebDAV."
 
 touch_last_used
 ensure_finder_helper
 ensure_idle_agent
 
 # ------------------------------------------------------------------
+# RESOLVE OLAT PATHS (old spelling, other mount point) TO THE MOUNTED VOLUME
+
+SRC_ON_OLAT=0
+DEST_ON_OLAT=0
+if resolved=$(resolve_olat_path "$SRC" "$MOUNT_POINT"); then SRC="$resolved"; SRC_ON_OLAT=1; fi
+if resolved=$(resolve_olat_path "$DEST" "$MOUNT_POINT"); then DEST="$resolved"; DEST_ON_OLAT=1; fi
+
+# ------------------------------------------------------------------
 # VALIDATE SOURCE AND DESTINATION
+
+# During an OLAT outage (or off the UZH network) the volume mounts but lists
+# nothing, so every path looks missing. Only checked when an OLAT path is
+# missing, so a normal run makes no extra request.
+if [[ ( $SRC_ON_OLAT -eq 1 && ! -d "$SRC" ) || ( $DEST_ON_OLAT -eq 1 && ! -d "$DEST" ) ]] \
+    && [[ -z "$(ls "$MOUNT_POINT" 2>/dev/null)" ]]; then
+    echo "❌  OLAT is mounted at $MOUNT_POINT but shows no folders."
+    echo "    Probably an OLAT outage, or this Mac is not on the UZH network/VPN."
+    echo "    Wait until OLAT is back (OLAT Watch tells you), then run this again."
+    echo "    Retrying repeatedly can get your address blocked."
+    exit 1
+fi
 
 if [[ ! -d "$SRC" ]]; then
     echo "❌  Source directory not found: $SRC"
@@ -168,10 +202,10 @@ fi
 # ------------------------------------------------------------------
 # DETERMINE DIRECTION
 
-if [[ "$DEST" == "$WEBDAV_PREFIX"* ]]; then
+if [[ $DEST_ON_OLAT -eq 1 ]]; then
     DIRECTION="upload"
     RSYNC_EXTRA_FLAGS="--delete"
-elif [[ "$SRC" == "$WEBDAV_PREFIX"* ]]; then
+elif [[ $SRC_ON_OLAT -eq 1 ]]; then
     DIRECTION="download"
     RSYNC_EXTRA_FLAGS=""   # no --delete: preserve local files
 else

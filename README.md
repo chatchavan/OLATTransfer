@@ -4,7 +4,8 @@ Script for macOS to transfer files to UZH OLAT
 ## Usage
 ```
 olatTransfer.sh [-d] [-q] [-n] [-s] [-m <pattern>]... <source> <destination>
-  One of source or destination must begin with /Volumes/lms.uzh.ch
+  One of source or destination must begin with /Volumes/webdav
+  (= https://lms.uzh.ch/webdav/; the older /Volumes/lms.uzh.ch/webdav also works)
   -d   Execute the final eject and disconnect steps after transfer.
   -q   Quick push (upload only): only sync top-level source folders that
        contain a file changed within the lookback window (see config.yml).
@@ -19,10 +20,10 @@ olatTransfer.sh [-d] [-q] [-n] [-s] [-m <pattern>]... <source> <destination>
        is printed and the script exits non-zero.
   -c   Compare by checksum instead of size, so an edit that keeps a file's size
        is still sent (each matched remote file is read once).
-  Upload example: olatTransfer.sh "/local/path" "/Volumes/lms.uzh.ch/remote/path"
-  Download example: olatTransfer.sh "/Volumes/lms.uzh.ch/remote/path" "/local/path"
-  Quick upload example: olatTransfer.sh -q "/local/path" "/Volumes/lms.uzh.ch/remote/path"
-  Pattern download example: olatTransfer.sh -m "*/Participant Drop Box/a1.1" "/Volumes/lms.uzh.ch/.../Hand in" "/local/path"
+  Upload example: olatTransfer.sh "/local/path" "/Volumes/webdav/remote/path"
+  Download example: olatTransfer.sh "/Volumes/webdav/remote/path" "/local/path"
+  Quick upload example: olatTransfer.sh -q "/local/path" "/Volumes/webdav/remote/path"
+  Pattern download example: olatTransfer.sh -m "*/Participant Drop Box/a1.1" "/Volumes/webdav/.../Hand in" "/local/path"
 ```
 *If you omit `-d`, the WebDAV volume remains mounted after the transfer.*
 
@@ -59,7 +60,7 @@ OLAT's *Hand in* folder:
 
 ```
 olatTransfer.sh -m "*/Participant Drop Box/a1.1" \
-    "/Volumes/lms.uzh.ch/webdav/coursefolders/<course>/_courseelementdata/Hand in" \
+    "/Volumes/webdav/coursefolders/<course>/_courseelementdata/Hand in" \
     "/Users/me/Desktop/a1.1"
 ```
 
@@ -210,16 +211,18 @@ while:
 
 - Add OLAT login information to the Apple Keychain app, in the item named `lms.uzh.ch`. The most transparent way to do this is to connect to OLAT WebDAV in Finder once.
    1. In Finder, use menu **Go** → **Connect to Server…**.
-   2. Type the server name `https://lms.uzh.ch`
+   2. Type the server name `https://lms.uzh.ch/webdav/`
    3. Click **Connect**.
    4. **Check** the "Remember this password in my keychain.", and type in your user name and password. (❗️WebDAV login info differs from the info you'd use when logging in on the OLAT website.)
-   5. When successful, you will see a new Finder window open with a folder `webdav`.
+   5. When successful, you will see a new Finder window open with folders such as `coursefolders`.
    6. You can now disconnect from the WebDAV by clicking ⏏ button on the Finder's side bar. (If you cannot find it, it's OK. Once you restart your computer, it will be disconnected automatically.)
 
 - When you run the script for the first time, there will be several dialog boxes asking for permissions (folder access, Keychain access). In some dialog box, the "Always allow" will let you run this script without being asked for permission in the future.
 
 
 ## Pragmatic choices made in this script
+- The script mounts `https://lms.uzh.ch/webdav/` (as `/Volumes/webdav`), not `https://lms.uzh.ch`, because OLAT staff report that the latter is unreliable. Files with the old `/Volumes/lms.uzh.ch/webdav/...` paths keep working: the path is translated. The script checks the server address in `mount`'s output, so another server's volume that is also called "webdav" is never used. An existing mount is reused.
+
 - The script calls `rsync` with the `--size-only` argument. This means that if a file at the destination has the same size as the source, that file is not transferred. We chose this because the OLAT WebDAV server at UZH doesn't preserve modification time.
 
 - By default, calling `olatTransfer.sh` without the option `-d` keeps the connection open. This prevents the client's IP from getting banned by UZH OLAT connection limits.

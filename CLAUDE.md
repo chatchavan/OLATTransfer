@@ -21,8 +21,8 @@ volume:
   of a generic one shared by every bash script on the machine. Not meant to
   be run directly (it's not even executable as a script — it's compiled).
 - `tests/pattern-offline.sh` — the one automated test: exercises `-m`/`-n`
-  and the `-q`/plain regressions against scratch trees with the
-  Keychain/mount stage cut out (see "Running / testing changes"). Run it
+  and the `-q`/plain regressions against scratch trees, plus mount
+  detection and the idle checker, with Keychain/Finder/mount table stubbed (see "Running / testing changes"). Run it
   with `/bin/bash`, the same bash 3.2 the tool runs under.
 - `gui/` — **Rsync pattern maker**, a self-contained Electron app (own
   `package.json`, shared Electron binary, no bundler) that generates and
@@ -91,8 +91,8 @@ pair, intentionally — see "Quick push" below).
 
 Manual checks worth doing after editing `olatTransfer.sh`:
 - `bash -n olatTransfer.sh` to catch syntax errors.
-- Run both an upload (local → `/Volumes/lms.uzh.ch/...`) and a download
-  (`/Volumes/lms.uzh.ch/...` → local) since direction is auto-detected from
+- Run both an upload (local → `/Volumes/webdav/...`) and a download
+  (`/Volumes/webdav/...` → local) since direction is auto-detected from
   which argument has the WebDAV prefix, and each path uses different rsync
   flags (see below).
 - For `-q` changes, the top-level-folder selection logic can be exercised
@@ -105,7 +105,8 @@ Manual checks worth doing after editing `olatTransfer.sh`:
   `HOME` to a scratch directory (redirects `STATE_DIR`/`LOG_DIR`/
   `AGENT_PLIST` without touching `~/Library`), override `AGENT_LABEL` to a
   distinct test label (e.g. `com.local.olattransfer-test.idle-eject`), and
-  override `CONFIG_FILE`/`SERVER`/`WEBDAV_PREFIX` as needed to point at
+  override `CONFIG_FILE`/`WEBDAV_PREFIX` and the `mount_table` function (what
+  counts as mounted; see `tests/pattern-offline.sh`) as needed to point at
   scratch files instead of the real config or a real mount — all of these
   are plain shell variables set in `olat-common.sh` and can be reassigned
   after sourcing it, before calling a function. This was how the feature
@@ -126,15 +127,22 @@ succeeded:
    positional args, source and destination. `-m`/`-q` conflicts and bad
    patterns (`validate_pattern`) are rejected right here, before the
    Keychain/mount, so they fail fast and can be tested offline.
-2. **Credential lookup** — reads the OLAT WebDAV username/password from the
-   macOS Keychain (item `lms.uzh.ch`) via `security find-internet-password`.
-   There is no credential prompt; the Keychain entry must already exist
-   (see README "Preparation").
-3. **Mount** — mounts `https://user:pass@lms.uzh.ch/` as a volume via
-   `osascript`/Finder (not `mount_webdav` directly), then polls for up to
-   3 retries (2s apart) for `/Volumes/lms.uzh.ch` to appear.
-4. **Direction detection** — whichever of source/destination starts with
-   `/Volumes/lms.uzh.ch` determines `upload` vs `download`. This choice also
+2. **Mount** — mounts `https://user:pass@lms.uzh.ch/webdav/` via
+   `osascript`/Finder (not `mount_webdav` directly) unless it is already
+   mounted, then polls up to 3 times (2s apart). Why `/webdav/` and not the
+   server root: OLAT staff report the root mount is unreliable. The login comes
+   from the macOS Keychain (item `lms.uzh.ch`) via `security
+   find-internet-password`, only when a mount is needed. There is no credential
+   prompt; the entry must already exist (README "Preparation").
+3. **Path resolution** — "is it mounted, and where" is always answered from
+   `/sbin/mount` by server address (`olat_mount_point`), never by testing for
+   `/Volumes/webdav`: the name is generic, and macOS uses `/Volumes/webdav-1`
+   if it is taken. `resolve_olat_path` then maps the command's spelling
+   (`/Volumes/webdav/...` or the old `/Volumes/lms.uzh.ch/webdav/...`, which
+   many existing `.command` files use) to the real mount point. It compares whole
+   path components, because a normal upload runs with `--delete`.
+4. **Direction detection** — whichever of source/destination resolved to OLAT
+   determines `upload` vs `download`. This choice also
    picks rsync flags: uploads add `--delete` (mirror local → remote exactly);
    downloads omit it (never delete local files based on remote state).
    `-q` is rejected outright if direction resolves to `download` — quick
@@ -193,7 +201,7 @@ succeeded:
    connection-rate limiting from repeated mount/unmount cycles. This is
    exactly the case the idle-eject LaunchAgent (below) exists for.
 
-Right after the mount is confirmed (stage 3 above, before SRC/DEST
+Right after the mount is confirmed (stage 2 above, before SRC/DEST
 validation — a successful mount counts as "used" regardless of whether the
 paths given turn out to be valid), every run also calls two functions from
 `olat-common.sh`:
@@ -363,10 +371,12 @@ entry instead:
     necessary, not optional, despite adding back some of the app-lifecycle
     weight the `osacompile` rejection was trying to avoid.
 - Interface: `OLATFinderHelper <eject|check-window> <arg> <output-file>` —
-  `eject` ejects the named server (`eject_webdav` passes `$SERVER`),
+  `eject` ejects the named volume (`eject_webdav` calls it for every mount of
+  the server, including a leftover root mount; it uses `diskutil unmount` by
+  path instead when another volume shares the name),
   `check-window` prints the count of open Finder windows whose target path
   starts with the given prefix (`finder_window_open_on_webdav` passes
-  `$WEBDAV_PREFIX`) to `<output-file>`, then calls `NSApp.terminate(nil)` —
+  each mount point plus `/`) to `<output-file>`, then calls `NSApp.terminate(nil)` —
   it never stays running. Both build the actual AppleScript source string
   in Swift and run it via `NSAppleScript.executeAndReturnError`.
 - Deliberately scoped to only these two background/LaunchAgent-invoked

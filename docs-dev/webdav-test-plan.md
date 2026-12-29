@@ -25,7 +25,7 @@ every new pattern, never `--delete`-style plain uploads into a real course.
 ```bash
 cd /Users/chat/local_git/OLATTransfer
 bash olatTransfer.sh -n -m "*/Participant Drop Box/a1.1" \
-  "/Volumes/lms.uzh.ch/webdav/coursefolders/<test course>/_courseelementdata/Hand in" \
+  "/Volumes/webdav/coursefolders/<test course>/_courseelementdata/Hand in" \
   ~/Desktop/olat-pattern-test
 ```
 
@@ -182,7 +182,7 @@ Results 2026-10-10:
   by the offline suite only.) The block that was run:
 
 ```bash
-B="/Volumes/lms.uzh.ch/webdav/coursefolders/Chat Wacharamanotham_s test OLAT course/_courseelementdata/Test p folder"
+B="/Volumes/webdav/coursefolders/Chat Wacharamanotham_s test OLAT course/_courseelementdata/Test p folder"
 U=$(mktemp -d); mkdir -p "$U/Ahmed, Nimra/Coach Return Box/verify3/sub"
 echo one > "$U/Ahmed, Nimra/Coach Return Box/verify3/a.txt"
 echo two > "$U/Ahmed, Nimra/Coach Return Box/verify3/sub/b.txt"

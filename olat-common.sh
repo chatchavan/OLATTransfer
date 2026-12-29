@@ -1,7 +1,15 @@
 # Shared helpers for OLATTransfer scripts. Meant to be sourced, not executed.
 
 SERVER="lms.uzh.ch"
-WEBDAV_PREFIX="/Volumes/$SERVER"
+# https://lms.uzh.ch/webdav/ is mounted, not https://lms.uzh.ch/: OLAT staff
+# report that a mount of the server root is unreliable. WEBDAV_PREFIX is how
+# OLAT paths are written in commands; the real mount point is looked up in the
+# mount table (olat_mount_point), because "webdav" is a generic volume name.
+WEBDAV_URL_PATH="/webdav/"
+WEBDAV_PREFIX="/Volumes/webdav"
+# Older .command files use the root mount's spelling; resolve_olat_path translates it.
+LEGACY_ROOT="/Volumes/$SERVER"
+LEGACY_PREFIX="$LEGACY_ROOT/webdav"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="$SCRIPT_DIR/config.yml"
@@ -286,12 +294,63 @@ call_finder_helper() {
     echo "$result"
 }
 
+# mount_table - separate function so the tests can replace it. Reads the
+# kernel's table; causes no request to the server.
+mount_table() { /sbin/mount; }
+
+# _mounts_of <url path regex> - mount points of https://lms.uzh.ch<path>.
+_mounts_of() {
+    mount_table | sed -nE "s#^https?://([^/]*@)?${SERVER//./\\.}(:[0-9]+)?$1 on (/.*) \(webdav.*\$#\3#p"
+}
+
+# olat_mount_point - where https://lms.uzh.ch/webdav/ is mounted (normally
+# /Volumes/webdav, or /Volumes/webdav-1 if that name was taken); empty if not.
+olat_mount_point() { _mounts_of '/webdav/?' | head -1; }
+
+# legacy_mount_point - an old-style mount of the server root, if there is one.
+legacy_mount_point() { _mounts_of '/?' | head -1; }
+
+# all_olat_mounts - every mount of this server, one per line.
+all_olat_mounts() { _mounts_of '/webdav/?'; _mounts_of '/?'; }
+
+olat_is_mounted() { [[ -n "$(all_olat_mounts)" ]]; }
+
+# resolve_olat_path <path> <mount point> - prints where an OLAT path really is.
+# Accepts /Volumes/webdav/..., the old /Volumes/lms.uzh.ch/webdav/... and the
+# mount point itself. Returns 1 (prints nothing) if the path is not on OLAT.
+# Whole path components are compared, so /Volumes/webdav-other does not match.
+resolve_olat_path() {
+    local p="$1" mp="$2" base
+    while [[ "$p" == *//* ]]; do p="${p//\/\///}"; done
+    for base in "$WEBDAV_PREFIX" "$LEGACY_PREFIX" "$mp"; do
+        [[ -n "$base" ]] || continue
+        if [[ "$p" == "$base" || "$p" == "$base"/* ]]; then
+            printf '%s\n' "$mp${p#"$base"}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# eject_webdav - ejects every mount of this server, including a leftover
+# old-style root mount. Finder ejects by volume name; if another volume shares
+# the name (webdav, webdav-1), unmount by path so the wrong one is never hit.
 eject_webdav() {
-    if [[ ! -d "$HELPER_APP" ]]; then
-        echo "ERROR: OLATFinderHelper.app not built (see log)"
-        return 1
-    fi
-    call_finder_helper eject "$SERVER"
+    local mp name same status=0
+    while IFS= read -r mp; do
+        [[ -n "$mp" ]] || continue
+        name="${mp##*/}"
+        same=$(mount_table | grep -cE " on /Volumes/${name%-[0-9]}(-[0-9]+)? \(")
+        if [[ $same -gt 1 || "$name" == *-[0-9] ]]; then
+            /usr/sbin/diskutil unmount "$mp" 2>&1 || status=1
+        elif [[ -d "$HELPER_APP" ]]; then
+            call_finder_helper eject "$name" </dev/null
+        else
+            echo "ERROR: OLATFinderHelper.app not built (see log)"
+            status=1
+        fi
+    done < <(all_olat_mounts)
+    return $status
 }
 
 # finder_window_open_on_webdav - true if any open Finder window is currently
@@ -301,9 +360,14 @@ eject_webdav() {
 # built yet or lacks Automation permission.
 finder_window_open_on_webdav() {
     [[ -d "$HELPER_APP" ]] || return 1
-    local count
-    count=$(call_finder_helper check-window "$WEBDAV_PREFIX")
-    [[ -n $count && $count -gt 0 ]]
+    local mp count
+    while IFS= read -r mp; do
+        [[ -n "$mp" ]] || continue
+        # trailing slash: /Volumes/webdav must not match /Volumes/webdav-1
+        count=$(call_finder_helper check-window "$mp/" </dev/null)
+        [[ -n $count && $count -gt 0 ]] && return 0
+    done < <(all_olat_mounts)
+    return 1
 }
 
 # log_line <message> - appends a timestamped line to LOG_FILE, keeping it

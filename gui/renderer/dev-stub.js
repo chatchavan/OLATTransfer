@@ -3,8 +3,8 @@
 // the preload defines window.api first, then this file does nothing.
 ;(() => {
   if (window.api) return
-  const OLAT = '/Volumes/lms.uzh.ch'
-  const ROOT = OLAT + '/webdav/coursefolders/26HS 22MI0003 Fundamentals of Human-Centered Computing/_courseelementdata/Hand in'
+  const OLAT = '/Volumes/webdav'
+  const ROOT = OLAT + '/coursefolders/26HS 22MI0003 Fundamentals of Human-Centered Computing/_courseelementdata/Hand in'
   const names = ['Example Student A', 'Sample Student B', 'Test Student C', 'Demo Student D', 'Placeholder Student E', 'Fictional Student F', 'Mock Student G', 'Specimen Student H']
   const f = (name, size) => ({ name, dir: false, size })
   const d = (name, children) => ({ name, dir: true, size: 0, children })

@@ -1,5 +1,5 @@
 const { app, BrowserWindow, ipcMain, dialog, clipboard, screen, Menu } = require('electron')
-const { spawn, execFile } = require('child_process')
+const { spawn, execFile, execFileSync } = require('child_process')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
@@ -8,8 +8,9 @@ const Command = require('./lib/command.js')
 const Listing = require('./lib/listing.js')
 const Preview = require('./lib/preview.js')
 const Settings = require('./lib/settings.js')
+const Volume = require('./lib/volume.js')
 
-// Test hooks (self-check runs only): CM_USER_DATA, CM_OLAT_PREFIX, CM_TEST_DIALOG,
+// Test hooks (self-check runs only): CM_USER_DATA, CM_OLAT_PREFIX (skips the server check), CM_TEST_DIALOG,
 // CM_SCREENSHOT, CM_SCRIPT, CM_WAIT, CM_SCRIPT_PATH (stand-in for olatTransfer.sh), CM_SHOT_TARGET=dryrun, CM_TEST_MENU (id chosen in context menus).
 if (process.env.CM_USER_DATA) app.setPath('userData', process.env.CM_USER_DATA)
 
@@ -26,10 +27,16 @@ if (PACKAGED) {
 }
 const SCRIPT = process.env.CM_SCRIPT_PATH || path.join(SCRIPTS_DIR, 'olatTransfer.sh')
 const COMMON = path.join(SCRIPTS_DIR, 'olat-common.sh')
-const OLAT_PREFIX = process.env.CM_OLAT_PREFIX || '/Volumes/lms.uzh.ch'
+const OLAT_PREFIX = process.env.CM_OLAT_PREFIX || Volume.PREFIX
 
-const isOlat = (p) => typeof p === 'string' && (p === OLAT_PREFIX || p.startsWith(OLAT_PREFIX + '/'))
-const volumeMounted = () => fs.existsSync(OLAT_PREFIX)
+const isOlat = (p) => Volume.isOlat(p, OLAT_PREFIX)
+
+function olatMount() {
+  if (process.env.CM_OLAT_PREFIX) return fs.existsSync(OLAT_PREFIX) ? OLAT_PREFIX : null
+  try { return Volume.mountPoint(execFileSync('/sbin/mount', { encoding: 'utf8', timeout: 5000 })) } catch { return null }
+}
+// Where an OLAT path can be read right now, or null when OLAT is not mounted.
+const browsePath = (p) => Volume.browsePath(p, OLAT_PREFIX, olatMount())
 
 // ---------------------------------------------------------------- IPC plumbing
 function handle(channel, fn) {
@@ -160,7 +167,7 @@ handle('dryrun:open', (event, params) => {
   const hhmmss = now.toTimeString().slice(0, 8)
   const title = `Dry-run · ${hhmmss} · ${path.basename(params.src)} → ${path.basename(params.dest)}`
   const win = new BrowserWindow(windowOptions({ width: 920, height: 780, minWidth: 640, minHeight: 480, title }))
-  const job = { win, params, title, startedAt: Date.now(), output: '', state: 'running', exitCode: null, finishedAt: null, child: null, topFolders: topFolders(params.src), cmdDry: Command.buildOneLine(SCRIPT, Object.assign({}, params, { dry: true })), cmdReal: Command.buildOneLine(SCRIPT, Object.assign({}, params, { dry: false })) }
+  const job = { win, params, title, startedAt: Date.now(), output: '', state: 'running', exitCode: null, finishedAt: null, child: null, topFolders: topFolders((isOlat(params.src) && browsePath(params.src)) || params.src), cmdDry: Command.buildOneLine(SCRIPT, Object.assign({}, params, { dry: true })), cmdReal: Command.buildOneLine(SCRIPT, Object.assign({}, params, { dry: false })) }
   const id = win.webContents.id
   jobs.set(id, job)
   win.on('closed', () => { killTree(job.child); jobs.delete(id) })
@@ -202,17 +209,19 @@ handle('clipboard:write', (_e, text) => { clipboard.writeText(String(text)) })
 
 handle('path:info', (_e, p) => {
   const olat = isOlat(p)
+  const real = olat ? browsePath(p) : p
   let kind = 'none'
-  try { kind = fs.statSync(p).isDirectory() ? 'dir' : 'file' } catch { /* missing */ }
-  return { olat, kind, mounted: !olat || volumeMounted() }
+  try { kind = fs.statSync(real).isDirectory() ? 'dir' : 'file' } catch { /* missing */ }
+  return { olat, kind, mounted: real !== null }
 })
 
 handle('fs:tree', async (_e, root, opts) => {
   const olat = isOlat(root)
-  if (olat && !volumeMounted()) return { ok: false, code: 'NOT_MOUNTED', message: 'WebDAV is not mounted' }
+  const real = olat ? browsePath(root) : root
+  if (real === null) return { ok: false, code: 'NOT_MOUNTED', message: 'WebDAV is not mounted' }
   if (olat) touchLastUsed()
-  const r = await Listing.listTree(root, opts || {})
-  if (!r.ok && olat && r.code === 'NOT_FOUND' && !volumeMounted()) return { ok: false, code: 'NOT_MOUNTED', message: 'WebDAV is not mounted' }
+  const r = await Listing.listTree(real, opts || {})
+  if (!r.ok && olat && r.code === 'NOT_FOUND' && browsePath(root) === null) return { ok: false, code: 'NOT_MOUNTED', message: 'WebDAV is not mounted' }
   return r
 })
 
